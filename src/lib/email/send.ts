@@ -74,6 +74,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendEmailRes
           htmlContent: html,
           textContent: text,
         }),
+        signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) {
         const errorBody = await response.text();

@@ -541,7 +541,7 @@ export const STAGE_VIEW_MODELS: Record<StageViewModelKey, LandingStageViewModel>
     subhead:
       'Selected from hundreds of Ontario applicants through fan votes and industry jury scoring. Experience them live in Peterborough this January.',
     datePillText: 'FIVE LIVE SHOWS • JAN 9 – FEB 6, 2027',
-    locationPillText: 'MARKET HALL, PETERBOROUGH',
+    locationPillText: 'THE VENUE, PETERBOROUGH',
     primaryCta: {
       label: 'MEET THE FINALISTS',
       href: '#finalists-roster',
