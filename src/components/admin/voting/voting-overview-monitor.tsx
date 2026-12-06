@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { TrendingUp, ShieldCheck, Clock, BarChart3 } from 'lucide-react';
+import { TrendingUp, ShieldCheck, Clock, BarChart3, Download, Loader2 } from 'lucide-react';
 import { ArtistLeaderboardView } from './artist-leaderboard-view';
 import type { AdminVoteActivity } from '@/server/queries/admin';
 
@@ -37,11 +37,74 @@ export function VotingOverviewMonitor({
     'all',
   );
   const [showAllActivity, setShowAllActivity] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportToast, setExportToast] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const interval = window.setInterval(() => router.refresh(), 15_000);
-    return () => window.clearInterval(interval);
+    return () => {
+      window.clearInterval(interval);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, [router]);
+
+  const handleExportVotersCsv = async () => {
+    if (isExporting) return;
+    setIsExporting(true);
+    setExportError(null);
+    setExportToast(null);
+
+    try {
+      const response = await fetch('/api/admin/voting/export', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+
+      if (!response.ok) {
+        let message =
+          response.status === 401 || response.status === 403
+            ? 'Your admin session expired. Please sign in again.'
+            : 'Could not export voter emails. Please try again.';
+        try {
+          const body = (await response.json()) as { error?: string };
+          if (body.error && response.status >= 500) message = body.error;
+        } catch {
+          // Response body was not JSON; keep fallback message.
+        }
+        setExportError(message);
+        return;
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get('Content-Disposition') ?? '';
+      const filenameMatch = disposition.match(/filename="([^"]+)"/);
+      const filename =
+        filenameMatch?.[1] ?? `canadian_star_voters_${new Date().toISOString().slice(0, 10)}.csv`;
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+
+      setExportToast('Voter emails CSV exported successfully.');
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => setExportToast(null), 4000);
+    } catch {
+      setExportError('Network error while exporting voter emails. Please try again.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const filteredVotes = useMemo(() => {
     if (statusFilter === 'all') return activity;
@@ -80,6 +143,18 @@ export function VotingOverviewMonitor({
 
   return (
     <div className="space-y-6">
+      {/* Toast Notification */}
+      {exportToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-in fade-in slide-in-from-bottom-5 fixed right-6 bottom-6 z-50 flex items-center gap-3 rounded-xl border border-[#2a2a2a] bg-[#161616] px-5 py-3 text-white shadow-2xl"
+        >
+          <div className="h-2.5 w-2.5 rounded-full bg-[#12B76A]" />
+          <p className="text-sm font-medium">{exportToast}</p>
+        </div>
+      )}
+
       {/* Pill Tabs Switcher */}
       <div className="flex w-fit items-center gap-2 rounded-lg border border-[#E5E7EB] bg-[#F3F4F6] p-1">
         <button
@@ -121,7 +196,30 @@ export function VotingOverviewMonitor({
                 Integrity monitoring and operational controls.
               </p>
             </div>
+
+            <button
+              type="button"
+              onClick={handleExportVotersCsv}
+              disabled={isExporting}
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 self-start rounded-lg border border-[#D1D5DB] bg-white px-4 py-2.5 text-sm font-semibold text-[#1F2937] shadow-xs transition-colors hover:bg-[#F9FAFB] focus-visible:ring-2 focus-visible:ring-[#FF5C00] focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-60 sm:self-auto"
+            >
+              {isExporting ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[#4B5563]" />
+              ) : (
+                <Download className="h-4 w-4 text-[#4B5563]" />
+              )}
+              <span>{isExporting ? 'Exporting Voters...' : 'Export Voters CSV'}</span>
+            </button>
           </div>
+
+          {exportError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-sm font-medium text-[#B42318]"
+            >
+              {exportError}
+            </div>
+          )}
 
           {/* Metric Cards Row (3 Cards) */}
           <div className="grid grid-cols-1 gap-5 md:grid-cols-3">

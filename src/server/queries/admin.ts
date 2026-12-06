@@ -899,3 +899,95 @@ export async function getAdminVoteDetail(id: string) {
     })),
   };
 }
+
+export type AdminVoterExportRow = {
+  email: string;
+  verified: boolean;
+  status: 'verified' | 'flagged' | 'pending' | 'blocked';
+  marketingOptIn: boolean;
+  votedFor: string;
+  round: string;
+  verifiedAt: string | null;
+  createdAt: string;
+};
+
+type RawVoterExportRow = {
+  email: string;
+  verified: boolean;
+  verified_at: Date | string | null;
+  invalidated_at: Date | string | null;
+  fraud_score: number | string | null;
+  review_decision: string | null;
+  round: string;
+  voted_for: string | null;
+  marketing_opt_in: boolean;
+  created_at: Date | string;
+};
+
+function toIsoString(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
+}
+
+/**
+ * Deduplicated voter export (one row per canonical email) for admin CSV download.
+ * Prefers a valid verified vote if a voter participated in multiple rounds, and
+ * joins the latest append-only CASL marketing consent record per email.
+ */
+export async function getAdminVoterExportRows(): Promise<AdminVoterExportRow[]> {
+  const result = await db.execute<RawVoterExportRow>(sql`
+    WITH latest_marketing_consent AS (
+      SELECT DISTINCT ON (ec.email_canonical)
+        ec.email_canonical,
+        ec.granted
+      FROM ${emailConsents} ec
+      WHERE ec.consent_type = 'marketing'
+      ORDER BY ec.email_canonical, ec.created_at DESC, ec.id DESC
+    )
+    SELECT DISTINCT ON (v.email_canonical)
+      v.email_raw AS email,
+      v.verified AS verified,
+      v.verified_at AS verified_at,
+      v.invalidated_at AS invalidated_at,
+      v.fraud_score AS fraud_score,
+      v.review_decision AS review_decision,
+      v.round AS round,
+      a.act_name AS voted_for,
+      COALESCE(lmc.granted, false) AS marketing_opt_in,
+      v.created_at AS created_at
+    FROM ${votes} v
+    LEFT JOIN ${artists} a ON a.id = v.artist_id
+    LEFT JOIN latest_marketing_consent lmc ON lmc.email_canonical = v.email_canonical
+    ORDER BY
+      v.email_canonical,
+      v.verified DESC,
+      (v.invalidated_at IS NULL) DESC,
+      v.created_at DESC,
+      v.id DESC
+  `);
+
+  return result.rows.map((row) => {
+    const invalidatedAt = row.invalidated_at
+      ? row.invalidated_at instanceof Date
+        ? row.invalidated_at
+        : new Date(row.invalidated_at)
+      : null;
+
+    return {
+      email: row.email,
+      verified: Boolean(row.verified),
+      status: voteStatus({
+        verified: Boolean(row.verified),
+        invalidatedAt,
+        fraudScore: Number(row.fraud_score ?? 0),
+        reviewDecision: row.review_decision,
+      }),
+      marketingOptIn: Boolean(row.marketing_opt_in),
+      votedFor: row.voted_for ?? '',
+      round: row.round,
+      verifiedAt: toIsoString(row.verified_at),
+      createdAt: toIsoString(row.created_at) ?? '',
+    };
+  });
+}
