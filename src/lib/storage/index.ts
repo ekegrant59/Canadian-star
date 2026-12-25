@@ -1,177 +1,210 @@
 import 'server-only';
 
 import { randomUUID } from 'node:crypto';
-import { getCloudinaryConfig, signUploadParams } from './cloudinary';
+import { createPresignedPutUrl, deleteR2Object, getR2Config, getR2PublicUrlBase } from './r2';
 
 /**
- * Artist photo storage (§4.2).
+ * Media storage backed by Cloudflare R2 (§4.2).
  *
- * The browser uploads directly to Cloudinary with a short-lived signature, so
- * the app server never handles file bytes: it stays responsive during a 5MB
- * upload on hotel wifi, and the upload endpoint cannot be used to push bytes
- * through the Node process.
+ * The browser uploads directly to R2 with a short-lived SigV4 presigned PUT
+ * URL, so the app server never proxies file bytes.
  *
- * WHAT IS STORED IN THE DATABASE: the public_id, never a URL. Delivery URLs
- * are built at render time by mediaUrl(). Storing URLs would bake the cloud
- * name and transformation into thousands of rows and make any change a
- * migration.
+ * WHAT IS STORED IN THE DATABASE: the object key (e.g. `artists/<id>/<uuid>`),
+ * never a hardcoded origin when avoidable. Delivery URLs are built at render
+ * time by `mediaUrl()` / `publicMediaUrl()`.
  */
 
-/** Upload constraints. Enforced in the signature, not merely in the UI. */
 export const PHOTO_CONSTRAINTS = {
   maxBytes: 10 * 1024 * 1024,
   allowedFormats: ['jpg', 'jpeg', 'png', 'webp'] as const,
-  /** Signature validity. Short: a leaked signature is only briefly useful. */
+  allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'] as const,
+  /** Presigned URL validity. Short: a leaked URL is only briefly useful. */
   signatureTtlSeconds: 300,
+} as const;
+
+export const ADMIN_MEDIA_MIME_TYPES = {
+  judge: ['image/jpeg', 'image/png', 'image/webp'] as const,
+  sponsor: ['image/jpeg', 'image/png', 'image/webp', 'image/svg+xml'] as const,
 } as const;
 
 export type SignedUpload = {
   uploadUrl: string;
   publicId: string;
-  fields: Record<string, string>;
+  publicUrl: string;
+  contentType: string;
   expiresAt: number;
 };
 
+function normalizeMimeType(mime: string | undefined | null): string {
+  const cleaned = (mime ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (cleaned === 'image/jpg') return 'image/jpeg';
+  return cleaned;
+}
+
 /**
- * Builds a signed, single-use-ish upload authorization for one artist photo.
+ * Builds a presigned R2 PUT URL for one artist photo.
  *
  * Call ONLY after requireRole/requireAuth: this hands out write access to the
- * media account and must never be reachable by an anonymous caller.
- *
- * Security properties, all enforced by being inside the signature so the
- * browser cannot alter them:
- *   - public_id is generated server-side (UUID). A client-supplied filename in
- *     a path is a traversal and overwrite vector.
- *   - The folder is pinned per artist.
- *   - allowed_formats rejects anything that is not a real image, checked by
- *     Cloudinary against actual file content, not the extension.
- *   - An incoming transformation re-encodes and caps dimensions BEFORE storage,
- *     which strips EXIF (GPS in a home-studio photo is a real privacy problem,
- *     CLAUDE.md security baseline) and defuses decompression bombs: a
- *     40000x40000 PNG is resized on ingest, never stored.
- *   - overwrite=false and invalidate=false: an upload cannot replace an
- *     existing asset.
+ * media bucket and must never be reachable by an anonymous caller.
  */
-export function createSignedPhotoUpload(artistId: string): SignedUpload {
-  const { cloudName, apiKey, apiSecret } = getCloudinaryConfig();
+export function createSignedPhotoUpload(
+  artistId: string,
+  rawContentType = 'image/jpeg',
+): SignedUpload {
+  const contentType = normalizeMimeType(rawContentType);
+  if (!(PHOTO_CONSTRAINTS.allowedMimeTypes as readonly string[]).includes(contentType)) {
+    throw new Error('Unsupported image format. Use a JPG, PNG, or WebP.');
+  }
 
-  const timestamp = Math.floor(Date.now() / 1000);
+  const config = getR2Config();
   const publicId = `artists/${artistId}/${randomUUID()}`;
-
-  /**
-   * c_limit only shrinks: a photo already under 2400px keeps its dimensions
-   * instead of being upscaled. q_auto and f_auto let Cloudinary pick codec
-   * and quality per requesting browser.
-   */
-  const params: Record<string, string | number> = {
-    timestamp,
-    public_id: publicId,
-    allowed_formats: PHOTO_CONSTRAINTS.allowedFormats.join(','),
-    transformation: 'c_limit,w_2400,h_2400,q_auto:good',
-    overwrite: 'false',
-    invalidate: 'false',
-  };
-
-  const signature = signUploadParams(params, apiSecret);
+  const now = new Date();
+  const uploadUrl = createPresignedPutUrl({
+    key: publicId,
+    contentType,
+    expiresInSeconds: PHOTO_CONSTRAINTS.signatureTtlSeconds,
+    now,
+    config,
+  });
 
   return {
-    uploadUrl: `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`,
+    uploadUrl,
     publicId,
-    fields: {
-      ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])),
-      api_key: apiKey,
-      signature,
-    },
-    expiresAt: (timestamp + PHOTO_CONSTRAINTS.signatureTtlSeconds) * 1000,
+    publicUrl: `${config.publicUrl}/${publicId}`,
+    contentType,
+    expiresAt: now.getTime() + PHOTO_CONSTRAINTS.signatureTtlSeconds * 1000,
   };
 }
 
-/** Named delivery variants, so sizes get defined once, not per call site. */
+/** Builds a presigned R2 PUT URL for admin-managed judge or sponsor media. */
+export function createSignedAdminMediaUpload(
+  kind: 'judge' | 'sponsor',
+  rawContentType = 'image/png',
+): SignedUpload {
+  const contentType = normalizeMimeType(rawContentType);
+  const allowed: readonly string[] = ADMIN_MEDIA_MIME_TYPES[kind];
+  if (!allowed.includes(contentType)) {
+    throw new Error(
+      kind === 'sponsor'
+        ? 'Unsupported image format. Use a JPG, PNG, WebP, or SVG.'
+        : 'Unsupported image format. Use a JPG, PNG, or WebP.',
+    );
+  }
+
+  const config = getR2Config();
+  const publicId = `content/${kind}s/${randomUUID()}`;
+  const now = new Date();
+  const uploadUrl = createPresignedPutUrl({
+    key: publicId,
+    contentType,
+    expiresInSeconds: PHOTO_CONSTRAINTS.signatureTtlSeconds,
+    now,
+    config,
+  });
+
+  return {
+    uploadUrl,
+    publicId,
+    publicUrl: `${config.publicUrl}/${publicId}`,
+    contentType,
+    expiresAt: now.getTime() + PHOTO_CONSTRAINTS.signatureTtlSeconds * 1000,
+  };
+}
+
+/**
+ * Named delivery variants kept for API compatibility across call sites.
+ * R2 serves the stored object directly (Next/Image optimizes on demand).
+ */
 export const MEDIA_VARIANTS = {
-  thumb: 'c_fill,g_auto,w_400,h_400,q_auto,f_auto',
-  card: 'c_fill,g_auto,w_800,h_600,q_auto,f_auto',
-  profile: 'c_limit,w_1200,q_auto,f_auto',
-  sponsorLogo: 'c_limit,w_400,h_160,q_auto,f_auto',
-  /** Open Graph requires exact dimensions. */
-  social: 'c_fill,g_auto,w_1200,h_630,q_auto,f_jpg',
+  thumb: 'thumb',
+  card: 'card',
+  profile: 'profile',
+  sponsorLogo: 'sponsorLogo',
+  social: 'social',
 } as const;
 
 export type MediaVariant = keyof typeof MEDIA_VARIANTS;
 
 /**
- * Builds a delivery URL for a stored public_id.
- *
- * g_auto crops toward the detected subject, so a portrait does not lose its
- * head to a centre crop in the artist grid.
+ * Rewrites legacy Cloudinary delivery URLs for migrated Canadian-star assets
+ * (`artists/`, `content/`, `brand/`) onto the configured R2 public base URL.
  */
-export function mediaUrl(publicId: string, variant: MediaVariant = 'card'): string {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-  if (!cloudName) throw new Error('CLOUDINARY_CLOUD_NAME is not set');
+function rewriteLegacyCloudinaryUrl(value: string, r2Base: string | null): string {
+  if (!r2Base) return value;
+  try {
+    const url = new URL(value);
+    if (url.hostname !== 'res.cloudinary.com') return value;
+    const match = decodeURIComponent(url.pathname).match(
+      /\/image\/upload\/(?:[^/]+\/)*?((?:artists|content|brand)\/.+)$/,
+    );
+    if (!match?.[1]) return value;
+    return `${r2Base}/${match[1].replace(/^\/+/, '')}`;
+  } catch {
+    return value;
+  }
+}
 
-  return `https://res.cloudinary.com/${cloudName}/image/upload/${MEDIA_VARIANTS[variant]}/${publicId}`;
+/** Builds a public delivery URL for a stored R2 object key. */
+export function mediaUrl(publicId: string, variant: MediaVariant = 'card'): string {
+  void variant;
+  const r2Base = getR2PublicUrlBase();
+  if (!r2Base) throw new Error('R2_PUBLIC_URL is not set');
+  return `${r2Base}/${publicId.replace(/^\/+/, '')}`;
 }
 
 /**
  * Resolves a stored media value to a public URL.
  *
- * `photo_key`/`logo_key` rows are not uniformly bare public_ids: admin uploads
- * persist Cloudinary's `secure_url`, and the judge/sponsor URL fields accept
- * pasted links or local paths. Those already-absolute values must pass through
- * untouched; only a bare public_id should be wrapped in a delivery URL.
+ * Accepts bare R2 object keys (e.g. `artists/<id>/<uuid>`), absolute URLs
+ * (rewriting legacy Cloudinary Canadian-star URLs onto R2 automatically),
+ * protocol-relative URLs, and root-relative paths.
  */
 export function publicMediaUrl(
   value: string | null | undefined,
   variant: MediaVariant = 'card',
 ): string | null {
+  void variant;
   if (!value) return null;
-  if (
-    value.startsWith('http://') ||
-    value.startsWith('https://') ||
-    value.startsWith('//') ||
-    value.startsWith('/')
-  ) {
+  const r2Base = getR2PublicUrlBase();
+  if (value.startsWith('http://') || value.startsWith('https://')) {
+    return rewriteLegacyCloudinaryUrl(value, r2Base);
+  }
+  if (value.startsWith('//') || value.startsWith('/')) {
     return value;
   }
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-  return cloudName
-    ? `https://res.cloudinary.com/${cloudName}/image/upload/${MEDIA_VARIANTS[variant]}/${value}`
-    : null;
+  return r2Base ? `${r2Base}/${value.replace(/^\/+/, '')}` : null;
 }
 
-/** Permanently removes uploaded artist photos from Cloudinary. */
+/**
+ * Extracts a managed `content/(judges|sponsors)/...` key from a stored URL or
+ * bare key so admin content updates can delete replaced objects from R2.
+ */
+export function extractManagedContentKey(value: string | null): string | null {
+  if (!value) return null;
+  if (/^content\/(?:judges|sponsors)\/[^/]+$/.test(value)) {
+    return value;
+  }
+  const r2Base = getR2PublicUrlBase();
+  if (!r2Base) return null;
+  try {
+    const url = new URL(value);
+    const baseUrl = new URL(r2Base);
+    if (url.origin !== baseUrl.origin) return null;
+    const key = decodeURIComponent(url.pathname).replace(/^\/+/, '');
+    if (/^content\/(?:judges|sponsors)\/[^/]+$/.test(key)) {
+      return key;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Permanently removes uploaded objects from Cloudflare R2. */
 export async function deletePhotoAssets(publicIds: string[]): Promise<void> {
   if (!publicIds.length) return;
-
-  const { cloudName, apiKey, apiSecret } = getCloudinaryConfig();
-  const timestamp = Math.floor(Date.now() / 1000);
-
+  const config = getR2Config();
   await Promise.all(
-    [...new Set(publicIds)].map(async (publicId) => {
-      const params = {
-        public_id: publicId,
-        timestamp,
-        type: 'upload',
-        invalidate: true,
-      } as const;
-      const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          ...Object.fromEntries(Object.entries(params).map(([key, value]) => [key, String(value)])),
-          api_key: apiKey,
-          signature: signUploadParams(params, apiSecret),
-        }),
-      });
-      if (!response.ok) {
-        throw new Error(`Cloudinary asset deletion failed with status ${response.status}`);
-      }
-      const result = (await response.json()) as { result?: string };
-      if (result.result !== 'ok' && result.result !== 'not found') {
-        throw new Error(`Cloudinary asset deletion returned ${result.result ?? 'no result'}`);
-      }
-    }),
+    [...new Set(publicIds)].map((key) => deleteR2Object(key.replace(/^\/+/, ''), config)),
   );
 }
-
-/** Host used in CSP and next/image config. One definition, imported by both. */
-export const CLOUDINARY_DELIVERY_HOST = 'res.cloudinary.com';

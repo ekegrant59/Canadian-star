@@ -6,8 +6,7 @@ import { judges, sponsors, homepageAnnouncements } from '@/db/schema';
 import { requireAdminWriteOrThrow, requireRoleOrThrow } from '@/lib/auth/guards';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { getCloudinaryConfig, signUploadParams } from '@/lib/storage/cloudinary';
-import { publicMediaUrl } from '@/lib/storage';
+import { deletePhotoAssets, extractManagedContentKey, publicMediaUrl } from '@/lib/storage';
 
 const contentPayloadSchema = z.object({
   homepageAnnouncement: z
@@ -49,50 +48,10 @@ function imageUrl(key: string | null) {
   return publicMediaUrl(key, 'thumb') ?? '';
 }
 
-function contentMediaPublicId(value: string | null) {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-    if (
-      url.hostname !== 'res.cloudinary.com' ||
-      !cloudName ||
-      !url.pathname.startsWith(`/${cloudName}/image/upload/`)
-    )
-      return null;
-    const match = decodeURIComponent(url.pathname).match(
-      /\/(content\/(?:judges|sponsors)\/[^/]+)$/,
-    );
-    return match?.[1]?.replace(/\.[a-z0-9]+$/i, '') ?? null;
-  } catch {
-    return null;
-  }
-}
-
 async function deleteContentMedia(value: string | null) {
-  const publicId = contentMediaPublicId(value);
-  if (!publicId) return;
-  const { cloudName, apiKey, apiSecret } = getCloudinaryConfig();
-  const params = {
-    public_id: publicId,
-    timestamp: Math.floor(Date.now() / 1000),
-    invalidate: true,
-  };
-  const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      public_id: params.public_id,
-      timestamp: String(params.timestamp),
-      invalidate: String(params.invalidate),
-      api_key: apiKey,
-      signature: signUploadParams(params, apiSecret),
-    }),
-  });
-  const result = (await response.json()) as { result?: string; error?: { message?: string } };
-  if (!response.ok || !['ok', 'not found'].includes(result.result ?? '')) {
-    throw new Error(result.error?.message ?? `Cloudinary cleanup failed (${response.status}).`);
-  }
+  const key = extractManagedContentKey(value);
+  if (!key) return;
+  await deletePhotoAssets([key]);
 }
 
 export async function GET() {

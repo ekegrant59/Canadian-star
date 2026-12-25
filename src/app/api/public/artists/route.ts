@@ -4,6 +4,7 @@ import {
   getPublicVotingArtists,
   isCompetitionStageActive,
 } from '@/server/queries/public';
+import { publicMediaUrl } from '@/lib/storage';
 
 export async function GET() {
   const [rows, flag, stageActive] = await Promise.all([
@@ -19,10 +20,7 @@ export async function GET() {
       [artist.locationCity, artist.locationProvince].filter(Boolean).join(', ') || 'Ontario',
     genre: artist.actType === 'band' ? 'Country band' : 'Country artist',
     actType: artist.actType,
-    photoUrl:
-      artist.primaryPhotoKey && process.env.CLOUDINARY_CLOUD_NAME
-        ? `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/c_fill,g_auto,w_800,h_600,q_auto,f_auto/${artist.primaryPhotoKey}`
-        : '/images/artist-profile-hero.jpg',
+    photoUrl: publicMediaUrl(artist.primaryPhotoKey, 'card') ?? '/images/artist-profile-hero.jpg',
     bioSnippet: artist.bio,
   }));
   return NextResponse.json(

@@ -15,6 +15,7 @@ import {
 } from '@/db/schema';
 import { getCompetitionStage, getFeatureFlag } from './public';
 import { parseFraudSignals } from '@/lib/voting/fraud';
+import { publicMediaUrl } from '@/lib/storage';
 import type { ArtistRecipient } from '@/lib/email/types';
 
 export type AdminApplicationStatus = 'pending' | 'approved' | 'rejected';
@@ -103,11 +104,7 @@ export type AdminApplicationRecord = {
 };
 
 function safeMediaUrl(key: string | null | undefined): string | null {
-  if (!key) return null;
-  const cloud = process.env.CLOUDINARY_CLOUD_NAME;
-  return cloud
-    ? `https://res.cloudinary.com/${cloud}/image/upload/c_fill,g_auto,w_800,h_600,q_auto,f_auto/${key}`
-    : null;
+  return publicMediaUrl(key, 'card');
 }
 
 function lifecycleLabel(status: AdminApplicationRecord['lifecycleStatus']): AdminApplicationStatus {
@@ -671,14 +668,12 @@ export async function getAdminShows() {
 }
 
 export async function getAdminEligibleArtists() {
-  return db
+  const rows = await db
     .select({
       id: artists.id,
       applicationId: applications.id,
       name: artists.actName,
-      avatarUrl: sql<
-        string | null
-      >`case when ${artists.primaryPhotoKey} is not null and ${process.env.CLOUDINARY_CLOUD_NAME ?? ''} <> '' then ${`https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME ?? ''}/image/upload/c_fill,g_auto,w_800,h_800,q_auto,f_auto/`} || ${artists.primaryPhotoKey} else null end`,
+      primaryPhotoKey: artists.primaryPhotoKey,
       applicationStatus: applications.status,
       profileStatus: artists.profileStatus,
       advancedToFinal: sql<boolean>`exists (
@@ -693,6 +688,11 @@ export async function getAdminEligibleArtists() {
     .innerJoin(applications, eq(applications.artistId, artists.id))
     .where(inArray(applications.status, ['approved', 'shortlisted', 'finalist']))
     .orderBy(asc(artists.actName));
+
+  return rows.map(({ primaryPhotoKey, ...row }) => ({
+    ...row,
+    avatarUrl: publicMediaUrl(primaryPhotoKey, 'card'),
+  }));
 }
 
 export type AdminVoteActivity = {
@@ -824,10 +824,7 @@ export async function getAdminVotingLeaderboard() {
     rank: index + 1,
     name: row.name,
     genre: row.genre === 'band' ? 'Country band' : 'Country artist',
-    avatarUrl:
-      row.avatarKey && process.env.CLOUDINARY_CLOUD_NAME
-        ? `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/c_fill,g_auto,w_160,h_160,q_auto,f_auto/${row.avatarKey}`
-        : null,
+    avatarUrl: publicMediaUrl(row.avatarKey, 'thumb'),
     initials: row.name
       .split(/\s+/)
       .map((part) => part[0])

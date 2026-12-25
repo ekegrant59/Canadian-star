@@ -23,9 +23,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     row.bio?.slice(0, 155) ||
     `${row.actName} is competing in ${EVENT.shortName}. Vote for this Ontario country artist.`;
   const image =
-    row.primaryPhotoKey && process.env.CLOUDINARY_CLOUD_NAME
-      ? `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/c_fill,g_auto,w_1200,h_630,q_auto,f_auto/${row.primaryPhotoKey}`
-      : `${SITE_URL}/images/artist-profile-hero.jpg`;
+    publicMediaUrl(row.primaryPhotoKey, 'social') ?? `${SITE_URL}/images/artist-profile-hero.jpg`;
   return {
     title: `Vote for ${row.actName}`,
     description,
@@ -74,9 +72,8 @@ export default async function ArtistProfilePage({ params }: PageProps) {
         genre: realArtist.actType === 'band' ? 'Country band' : 'Country artist',
         actType: realArtist.actType,
         photoUrl:
-          realArtist.primaryPhotoKey && process.env.CLOUDINARY_CLOUD_NAME
-            ? `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/c_limit,w_1200,q_auto,f_auto/${realArtist.primaryPhotoKey}`
-            : '/images/artist-profile-hero.jpg',
+          publicMediaUrl(realArtist.primaryPhotoKey, 'profile') ??
+          '/images/artist-profile-hero.jpg',
         bioSnippet: realArtist.bio ?? undefined,
         websiteUrl: realArtist.websiteUrl,
         performanceVideoUrl: realArtist.performanceVideoUrl,

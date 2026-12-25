@@ -264,9 +264,6 @@ function getPhaseDeadlineLabel(stage: CompetitionStage, votingClosingSoon: boole
 }
 
 function publicPhotoUrl(key: string | null, fallbackIndex: number) {
-  if (key && process.env.CLOUDINARY_CLOUD_NAME) {
-    return `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/c_fill,g_auto,w_800,h_600,q_auto,f_auto/${key}`;
-  }
   void fallbackIndex;
-  return '/images/artist-profile-hero.jpg';
+  return publicMediaUrl(key, 'card') ?? '/images/artist-profile-hero.jpg';
 }

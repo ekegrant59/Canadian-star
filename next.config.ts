@@ -29,28 +29,34 @@ const nextConfig: NextConfig = {
   trailingSlash: false,
 
   images: {
-    // Artist photos are delivered by Cloudinary. Scoped to this account's
-    // path, never a bare wildcard: a permissive remotePattern turns the image
-    // optimizer into an open proxy for arbitrary remote images.
-    // res.cloudinary.com is shared by every Cloudinary account, so the path is
-    // pinned to this cloud name. With /** any account's assets would proxy
-    // through our optimizer at our expense.
+    // Media is delivered from Cloudflare R2. Scoped strictly to the configured
+    // R2_PUBLIC_URL origin so the image optimizer cannot be abused as an open proxy.
     remotePatterns: [
-      ...(process.env.CLOUDINARY_CLOUD_NAME
-        ? [
+      ...(() => {
+        const raw = process.env.R2_PUBLIC_URL?.trim();
+        if (!raw) return [];
+        try {
+          const parsed = new URL(raw);
+          return [
             {
               protocol: 'https' as const,
-              hostname: 'res.cloudinary.com',
-              pathname: `/${process.env.CLOUDINARY_CLOUD_NAME}/**`,
+              hostname: parsed.hostname,
+              pathname: '/**',
             },
-          ]
-        : []),
+          ];
+        } catch {
+          return [];
+        }
+      })(),
       {
         protocol: 'https' as const,
         hostname: 'images.unsplash.com',
       },
     ],
     formats: ['image/avif', 'image/webp'],
+    // R2 object keys are immutable UUIDs, so optimized AVIF/WebP variants can
+    // stay cached for 31 days instead of re-fetching from R2 every 60 seconds.
+    minimumCacheTTL: 2678400,
   },
 
   typescript: {

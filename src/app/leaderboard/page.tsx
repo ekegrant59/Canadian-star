@@ -10,6 +10,7 @@ import type {
   ShowStatus,
 } from '@/data/tournament-leaderboard';
 import { isScheduledShowLive } from '@/lib/competition/show-status';
+import { publicMediaUrl } from '@/lib/storage';
 
 export const metadata: Metadata = {
   title: 'Tournament Leaderboard | The Next Great Canadian Country Star',
@@ -33,10 +34,7 @@ export default async function LeaderboardPage() {
     id: artist.id,
     name: artist.actName,
     slug: artist.slug,
-    photoUrl:
-      artist.primaryPhotoKey && process.env.CLOUDINARY_CLOUD_NAME
-        ? `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/c_fill,g_auto,w_800,h_800,q_auto,f_auto/${artist.primaryPhotoKey}`
-        : '',
+    photoUrl: publicMediaUrl(artist.primaryPhotoKey, 'card') ?? '',
     hometown:
       [artist.locationCity, artist.locationProvince].filter(Boolean).join(', ') || 'Ontario',
     genre: artist.actType === 'band' ? 'Country band' : 'Country artist',

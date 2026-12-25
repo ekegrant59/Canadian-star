@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { publicMediaUrl } from './index';
 
-/**
- * Sponsor/judge rows are not uniformly bare public_ids: admin uploads persist
- * Cloudinary's `secure_url`, and the URL fields accept pasted links. Wrapping
- * those in a delivery URL produced a broken path like
- * `.../upload/c_limit,.../https://example.com/logo.png` and the artists-page
- * logos stopped loading.
- */
 describe('publicMediaUrl', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -18,27 +11,35 @@ describe('publicMediaUrl', () => {
     expect(publicMediaUrl('')).toBeNull();
   });
 
-  it('passes through absolute URLs untouched', () => {
-    const absolute = 'https://res.cloudinary.com/demo/image/upload/v1/content/sponsors/logo.png';
-    vi.stubEnv('CLOUDINARY_CLOUD_NAME', 'demo');
+  it('passes through non-Cloudinary absolute URLs untouched', () => {
+    const absolute = 'https://pub-test.r2.dev/content/sponsors/logo.png';
+    vi.stubEnv('R2_PUBLIC_URL', 'https://pub-test.r2.dev');
     expect(publicMediaUrl(absolute, 'sponsorLogo')).toBe(absolute);
   });
 
+  it('rewrites legacy Cloudinary URLs for migrated Canadian-star assets onto R2', () => {
+    const legacy = 'https://res.cloudinary.com/dvk93z9vj/image/upload/v1/content/sponsors/logo.png';
+    vi.stubEnv('R2_PUBLIC_URL', 'https://pub-test.r2.dev/');
+    expect(publicMediaUrl(legacy, 'sponsorLogo')).toBe(
+      'https://pub-test.r2.dev/content/sponsors/logo.png',
+    );
+  });
+
   it('passes through protocol-relative and root-relative paths untouched', () => {
-    vi.stubEnv('CLOUDINARY_CLOUD_NAME', 'demo');
+    vi.stubEnv('R2_PUBLIC_URL', 'https://pub-test.r2.dev');
     expect(publicMediaUrl('//cdn.example.com/logo.png')).toBe('//cdn.example.com/logo.png');
     expect(publicMediaUrl('/images/logo.png')).toBe('/images/logo.png');
   });
 
-  it('builds a delivery URL for a bare public_id', () => {
-    vi.stubEnv('CLOUDINARY_CLOUD_NAME', 'demo');
+  it('builds an R2 delivery URL for a bare object key', () => {
+    vi.stubEnv('R2_PUBLIC_URL', 'https://pub-test.r2.dev/');
     expect(publicMediaUrl('content/sponsors/logo', 'sponsorLogo')).toBe(
-      'https://res.cloudinary.com/demo/image/upload/c_limit,w_400,h_160,q_auto,f_auto/content/sponsors/logo',
+      'https://pub-test.r2.dev/content/sponsors/logo',
     );
   });
 
-  it('returns null for a bare public_id when Cloudinary is not configured', () => {
-    vi.stubEnv('CLOUDINARY_CLOUD_NAME', '');
+  it('returns null for a bare key when R2_PUBLIC_URL is not configured', () => {
+    vi.stubEnv('R2_PUBLIC_URL', '');
     expect(publicMediaUrl('content/sponsors/logo')).toBeNull();
   });
 });

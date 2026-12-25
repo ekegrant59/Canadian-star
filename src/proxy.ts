@@ -44,7 +44,29 @@ function isSecureRequest(request: NextRequest): boolean {
   return request.nextUrl.protocol === 'https:';
 }
 
+function getMediaOrigins(): { deliveryOrigin: string | null; uploadOrigin: string | null } {
+  let deliveryOrigin: string | null = null;
+  const rawPublic = process.env.R2_PUBLIC_URL?.trim();
+  if (rawPublic) {
+    try {
+      deliveryOrigin = new URL(rawPublic).origin;
+    } catch {
+      deliveryOrigin = null;
+    }
+  }
+  const accountId = process.env.R2_ACCOUNT_ID?.trim();
+  const uploadOrigin = accountId ? `https://${accountId}.r2.cloudflarestorage.com` : null;
+  return { deliveryOrigin, uploadOrigin };
+}
+
 function buildCsp(isDev: boolean, isSecure: boolean): string {
+  const { deliveryOrigin, uploadOrigin } = getMediaOrigins();
+  const imgSources = [`'self'`, 'blob:', 'data:', 'https://challenges.cloudflare.com'];
+  if (deliveryOrigin) imgSources.push(deliveryOrigin);
+
+  const connectSources = [`'self'`, 'https://challenges.cloudflare.com'];
+  if (uploadOrigin) connectSources.push(uploadOrigin);
+
   const directives = [
     `default-src 'self'`,
 
@@ -59,14 +81,13 @@ function buildCsp(isDev: boolean, isSecure: boolean): string {
     `style-src 'self' 'unsafe-inline'`,
 
     // blob:/data: cover the local preview shown before an upload completes.
-    // The delivery host is named explicitly rather than allowing all https:,
-    // so a stored image URL pointing anywhere else simply does not render.
-    `img-src 'self' blob: data: https://res.cloudinary.com https://challenges.cloudflare.com`,
+    // The R2 delivery origin is named explicitly rather than allowing all https:.
+    `img-src ${imgSources.join(' ')}`,
     `font-src 'self'`,
 
-    // Artist photos upload directly from the browser to Cloudinary, so the
-    // upload endpoint must be reachable. The exact host, never a wildcard.
-    `connect-src 'self' https://api.cloudinary.com https://challenges.cloudflare.com`,
+    // Artist and admin media upload directly from the browser to Cloudflare R2
+    // via SigV4 presigned PUT URLs. Exact account host, never a wildcard.
+    `connect-src ${connectSources.join(' ')}`,
 
     // Submitted media is embedded only from the providers accepted by URL validation.
     `frame-src 'self' https://challenges.cloudflare.com https://www.youtube-nocookie.com https://player.vimeo.com https://open.spotify.com`,

@@ -5,7 +5,7 @@ import { getCurrentUser } from '@/lib/auth/guards';
 import { getApplicationForUser } from '@/server/queries/application';
 import { getCompetitionStage, isCompetitionStageActive } from '@/server/queries/public';
 import { toFormData } from '@/components/artist/serialize';
-import { mediaUrl } from '@/lib/storage';
+import { publicMediaUrl } from '@/lib/storage';
 import { resolveMusicLinkMetadata } from '@/lib/music-metadata';
 
 export const metadata: Metadata = {
@@ -59,7 +59,7 @@ export default async function ArtistPortalPage({
   const photoKey = application?.pendingEdits?.photoKey
     ? String(application.pendingEdits.photoKey)
     : application?.primaryPhotoKey;
-  const photoUrl = photoKey ? mediaUrl(photoKey, 'profile') : null;
+  const photoUrl = publicMediaUrl(photoKey, 'profile');
   const pendingMusic = Array.isArray(application?.pendingEdits?.recordedMusicUrls)
     ? application.pendingEdits.recordedMusicUrls.filter(
         (value): value is string => typeof value === 'string' && value.trim().length > 0,

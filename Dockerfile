@@ -44,10 +44,10 @@ ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY
 ENV NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY
 
 # Not NEXT_PUBLIC_, but next.config.ts reads it at build time to scope the
-# next/image remotePattern to this Cloudinary account. The cloud name is public
-# (it appears in every delivery URL); the API secret is not and is never here.
-ARG CLOUDINARY_CLOUD_NAME
-ENV CLOUDINARY_CLOUD_NAME=$CLOUDINARY_CLOUD_NAME
+# next/image remotePattern to this Cloudflare R2 public origin. The public URL
+# is non-secret; R2 API credentials stay runtime-only and are never here.
+ARG R2_PUBLIC_URL
+ENV R2_PUBLIC_URL=$R2_PUBLIC_URL
 
 RUN npm run build
 

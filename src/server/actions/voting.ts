@@ -23,6 +23,7 @@ import { sendVoteOtpEmail } from '@/lib/voting/email';
 import { renderVoteConfirmedEmail } from '@/lib/email/templates';
 import { sendEmail } from '@/lib/email/send';
 import { verifyTurnstile } from '@/lib/voting/turnstile';
+import { publicMediaUrl } from '@/lib/storage';
 import { getFeatureFlag, isCompetitionStageActive } from '@/server/queries/public';
 import { getCurrentUser } from '@/lib/auth/guards';
 import { actionError, actionOk, GENERIC_ERROR } from './types';
@@ -385,10 +386,7 @@ export async function verifyVoteOtpAction(input: unknown) {
     if (!updated[0]) return actionError('This vote could not be counted.');
     const confirmed = renderVoteConfirmedEmail({
       artistName: eligibleArtist.actName,
-      artistImageUrl:
-        eligibleArtist.primaryPhotoKey && process.env.CLOUDINARY_CLOUD_NAME
-          ? `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload/c_fill,w_144,h_144,q_auto,f_auto/${eligibleArtist.primaryPhotoKey}`
-          : undefined,
+      artistImageUrl: publicMediaUrl(eligibleArtist.primaryPhotoKey, 'thumb') ?? undefined,
       voterEmail: vote.emailRaw,
     });
     const emailResult = await sendEmail({

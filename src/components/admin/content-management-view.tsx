@@ -114,23 +114,27 @@ export function ContentManagementView() {
     const authorization = await fetch('/api/admin/uploads/media', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind }),
+      body: JSON.stringify({
+        kind,
+        contentType: file.type || 'image/png',
+        sizeBytes: file.size,
+      }),
     });
     const signed = (await authorization.json()) as {
       error?: string;
       uploadUrl?: string;
-      fields?: Record<string, string>;
+      publicUrl?: string;
+      contentType?: string;
     };
-    if (!authorization.ok || !signed.uploadUrl || !signed.fields)
+    if (!authorization.ok || !signed.uploadUrl || !signed.publicUrl || !signed.contentType)
       throw new Error(signed.error ?? 'Could not prepare the upload.');
-    const form = new FormData();
-    Object.entries(signed.fields).forEach(([key, value]) => form.append(key, value));
-    form.append('file', file);
-    const upload = await fetch(signed.uploadUrl, { method: 'POST', body: form });
-    const result = (await upload.json()) as { secure_url?: string; error?: { message?: string } };
-    if (!upload.ok || !result.secure_url)
-      throw new Error(result.error?.message ?? 'Image upload failed.');
-    return result.secure_url;
+    const upload = await fetch(signed.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': signed.contentType },
+      body: file,
+    });
+    if (!upload.ok) throw new Error('Image upload failed.');
+    return signed.publicUrl;
   };
 
   const persistManagedContent = async (payload: {

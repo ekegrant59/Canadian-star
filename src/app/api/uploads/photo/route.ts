@@ -5,22 +5,13 @@ import { createSignedPhotoUpload, PHOTO_CONSTRAINTS } from '@/lib/storage';
 import { checkRateLimit } from '@/lib/rate-limit';
 
 /**
- * Issues a signed Cloudinary upload authorization for one artist photo.
+ * Issues a presigned Cloudflare R2 PUT URL for one artist photo.
  *
- * This route hands out write access to the media account. It authorizes first
- * and rate limits before signing anything, because an anonymous caller who got
- * here could fill that account at will.
- *
- * The server signs. It never proxies file bytes. The browser POSTs straight to
- * Cloudinary, which keeps the Node process responsive through a 10MB upload on
- * a phone connection.
- *
- * Every constraint that matters sits INSIDE the signature: server-generated
- * public_id, allowed_formats, the incoming transformation that strips EXIF and
- * caps dimensions, overwrite=false. Anything outside it is a value the browser
- * can rewrite.
+ * This route hands out short-lived write access to the media bucket. It
+ * authorizes first, rate limits, validates MIME type & size, and pins the
+ * object key to the session artist's folder before signing.
  */
-export async function POST() {
+export async function POST(request: Request) {
   let user;
   try {
     user = await requireRoleOrThrow('artist');
@@ -51,11 +42,27 @@ export async function POST() {
     );
   }
 
-  /**
-   * The upload folder is pinned to the artist's own id, read from the session.
-   * Take an artistId off the request body instead and one artist can write into
-   * another's folder.
-   */
+  let contentType = 'image/jpeg';
+  let sizeBytes: number | undefined;
+  try {
+    const body = (await request.json().catch(() => ({}))) as {
+      contentType?: unknown;
+      sizeBytes?: unknown;
+    };
+    if (typeof body.contentType === 'string' && body.contentType.trim()) {
+      contentType = body.contentType.trim();
+    }
+    if (typeof body.sizeBytes === 'number' && Number.isFinite(body.sizeBytes)) {
+      sizeBytes = body.sizeBytes;
+    }
+  } catch {
+    // Allow empty body with default contentType
+  }
+
+  if (sizeBytes !== undefined && (sizeBytes <= 0 || sizeBytes > PHOTO_CONSTRAINTS.maxBytes)) {
+    return NextResponse.json({ error: 'Photo must be 10MB or smaller.' }, { status: 400 });
+  }
+
   const artistId = await getArtistIdForUser(user.id);
   if (!artistId) {
     return NextResponse.json(
@@ -65,7 +72,7 @@ export async function POST() {
   }
 
   try {
-    const signed = createSignedPhotoUpload(artistId);
+    const signed = createSignedPhotoUpload(artistId, contentType);
     return NextResponse.json({
       ...signed,
       constraints: {
@@ -74,9 +81,9 @@ export async function POST() {
       },
     });
   } catch (error) {
-    // getCloudinaryConfig throws when credentials are missing. That's a
-    // deployment problem, not a client one, so log it and say so plainly.
-    // A generic failure here just makes the artist retry forever.
+    if (error instanceof Error && /Unsupported image format/i.test(error.message)) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     console.error('[upload] signing failed', error);
     return NextResponse.json(
       { error: 'Photo uploads are not available right now. Please try again later.' },
